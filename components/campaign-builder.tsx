@@ -18,6 +18,15 @@ import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
+import { DEFAULT_PROMPTS as DEFAULT_LEAD_PROMPTS } from "@/lib/lead-capture/flow";
+
+function parseListIds(text: string): number[] {
+  return text
+    .split(",")
+    .map((x) => Number(x.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0)
+    .slice(0, 10);
+}
 import {
   IMPORT_QUEUE_KEY,
   IMPORT_ACCOUNT_KEY,
@@ -48,6 +57,11 @@ interface LoadedCampaign {
   followUpEnabled: boolean;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
+  leadCaptureEnabled?: boolean;
+  leadCaptureEmailPrompt?: string | null;
+  leadCaptureNamePrompt?: string | null;
+  leadCapturePhonePrompt?: string | null;
+  leadCaptureListIds?: number[];
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
@@ -180,6 +194,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [followUpMessage, setFollowUpMessage] = useState("");
   const [followUpDelayMinutes, setFollowUpDelayMinutes] = useState(0);
+  const [leadCaptureEnabled, setLeadCaptureEnabled] = useState(false);
+  const [leadEmailPrompt, setLeadEmailPrompt] = useState("");
+  const [leadNamePrompt, setLeadNamePrompt] = useState("");
+  const [leadPhonePrompt, setLeadPhonePrompt] = useState("");
+  const [leadListIds, setLeadListIds] = useState("");
 
   const [previewTab, setPreviewTab] = useState<PreviewTab>("dm");
 
@@ -288,6 +307,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setFollowUpEnabled(c.followUpEnabled ?? false);
         setFollowUpMessage(c.followUpMessage ?? "");
         setFollowUpDelayMinutes(c.followUpDelayMinutes ?? 0);
+        setLeadCaptureEnabled(c.leadCaptureEnabled ?? false);
+        setLeadEmailPrompt(c.leadCaptureEmailPrompt ?? "");
+        setLeadNamePrompt(c.leadCaptureNamePrompt ?? "");
+        setLeadPhonePrompt(c.leadCapturePhonePrompt ?? "");
+        setLeadListIds((c.leadCaptureListIds ?? []).join(", "));
       })
       .catch(() => setNotFound(true))
       .finally(() => setLoading(false));
@@ -394,6 +418,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     if (!dmMessage.trim()) return setError("Add the DM with the link.");
     if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
       return setError("Your opening DM needs a message and a button label.");
+    if (leadCaptureEnabled && !openingDmEnabled && !dmTriggerEnabled)
+      return setError("Lead capture needs the opening DM (button) or the DM keyword trigger.");
 
     setSaving(true);
 
@@ -427,6 +453,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       followUpEnabled,
       followUpMessage: followUpEnabled ? followUpMessage.trim() : "",
       followUpDelayMinutes: followUpEnabled ? followUpDelayMinutes : 0,
+      leadCaptureEnabled,
+      leadCaptureEmailPrompt: leadCaptureEnabled ? leadEmailPrompt.trim() || null : null,
+      leadCaptureNamePrompt: leadCaptureEnabled ? leadNamePrompt.trim() || null : null,
+      leadCapturePhonePrompt: leadCaptureEnabled ? leadPhonePrompt.trim() || null : null,
+      leadCaptureListIds: leadCaptureEnabled ? parseListIds(leadListIds) : [],
       isActive: activeValue,
     };
 
@@ -975,6 +1006,64 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   {" {username}"} personalizes it. Max 24 hours, to stay inside
                   Instagram&apos;s messaging window.
                 </p>
+              </div>
+            )}
+          </div>
+          <div className="mt-3 rounded-lg border border-border p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-foreground">
+                capture e-mail, name and phone in the DM
+              </span>
+              <Toggle
+                on={leadCaptureEnabled}
+                onToggle={() => setLeadCaptureEnabled(!leadCaptureEnabled)}
+              />
+            </div>
+            {leadCaptureEnabled && (
+              <div className="mt-3 space-y-2">
+                <p className="text-xs text-muted">
+                  After the button tap (or the DM keyword), the DM asks for e-mail,
+                  name and phone, one at a time, subscribes the lead to Listmonk and
+                  then sends the message above. Needs the opening DM or the DM
+                  keyword trigger on.
+                </p>
+                {(
+                  [
+                    ["E-mail question", leadEmailPrompt, setLeadEmailPrompt, DEFAULT_LEAD_PROMPTS.email],
+                    ["Name question", leadNamePrompt, setLeadNamePrompt, DEFAULT_LEAD_PROMPTS.name],
+                    ["Phone question", leadPhonePrompt, setLeadPhonePrompt, DEFAULT_LEAD_PROMPTS.phone],
+                  ] as const
+                ).map(([label, value, setValue, placeholder]) => (
+                  <label key={label} className="block space-y-1">
+                    <span className="text-xs text-muted">{label}</span>
+                    <textarea
+                      value={value}
+                      onChange={(e) => setValue(e.target.value)}
+                      placeholder={placeholder}
+                      rows={2}
+                      className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
+                      maxLength={1000}
+                    />
+                  </label>
+                ))}
+                <label className="block space-y-1">
+                  <span className="text-xs text-muted">
+                    Listmonk list ids (comma separated; empty uses LISTMONK_LIST_IDS)
+                  </span>
+                  <input
+                    value={leadListIds}
+                    onChange={(e) => setLeadListIds(e.target.value)}
+                    placeholder="3"
+                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                  />
+                </label>
+                {!openingDmEnabled && !dmTriggerEnabled && (
+                  <p className="text-xs text-red-500">
+                    Turn on the opening DM (button) or the DM keyword trigger:
+                    Instagram only lets the conversation continue after the person
+                    taps or writes.
+                  </p>
+                )}
               </div>
             )}
           </div>
