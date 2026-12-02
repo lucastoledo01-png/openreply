@@ -64,14 +64,30 @@ describe("parsePhone", () => {
 });
 
 describe("advance", () => {
-  it("walks e-mail, name and phone, and completes", () => {
-    const a = advance(state({}), "ana@gmail.com", DEFAULT_PROMPTS);
-    expect(a).toEqual({ update: { email: "ana@gmail.com", step: "NAME", invalidAttempts: 0 }, reply: DEFAULT_PROMPTS.name, completed: false });
-    const b = advance(state({ step: "NAME", email: "ana@gmail.com" }), "Ana", DEFAULT_PROMPTS);
-    expect(b.update).toEqual({ name: "Ana", step: "PHONE", invalidAttempts: 0 });
+  it("walks name, e-mail and phone, and completes", () => {
+    const a = advance(state({ step: "NAME" }), "pode me chamar de Ana", DEFAULT_PROMPTS);
+    expect(a).toEqual({ update: { name: "Ana", step: "EMAIL", invalidAttempts: 0 }, reply: DEFAULT_PROMPTS.email, completed: false });
+    const b = advance(state({ step: "EMAIL", name: "Ana" }), "ana@gmail.com", DEFAULT_PROMPTS);
+    expect(b.update).toEqual({ email: "ana@gmail.com", step: "PHONE", invalidAttempts: 0 });
     expect(b.reply).toBe(DEFAULT_PROMPTS.phone);
     const c = advance(state({ step: "PHONE", email: "ana@gmail.com", name: "Ana" }), "11 98765 4321", DEFAULT_PROMPTS);
     expect(c).toEqual({ update: { phone: "+5511987654321", step: "DONE", invalidAttempts: 0 }, reply: null, completed: true });
+  });
+
+  it("fixes the case of a name typed all lower or all upper", () => {
+    expect(parseName("ana maria da silva")).toBe("Ana Maria da Silva");
+    expect(parseName("JOÃO")).toBe("João");
+    expect(parseName("McKenzie")).toBe("McKenzie");
+  });
+
+  it("the phone prompt never offers a skip", () => {
+    expect(DEFAULT_PROMPTS.phone.toLowerCase()).not.toContain("pular");
+    expect(RETRY_MESSAGES.PHONE.toLowerCase()).not.toContain("pular");
+  });
+
+  it("an unreadable phone on the last try still subscribes with name and e-mail", () => {
+    const c = advance(state({ step: "PHONE", email: "ana@gmail.com", name: "Ana", invalidAttempts: 2 }), "sei lá", DEFAULT_PROMPTS);
+    expect(c).toEqual({ update: { phone: null, step: "DONE", invalidAttempts: 0 }, reply: null, completed: true });
   });
 
   it("completes without phone when the person skips", () => {
@@ -115,7 +131,7 @@ describe("Listmonk", () => {
       name: "Ana",
       status: "enabled",
       lists: [3],
-      preconfirm_subscriptions: false,
+      preconfirm_subscriptions: true,
       attribs: { telefone: "+5511987654321", origem: "instagram_dm", instagram_user_id: "ig1", campanha: "NEWS" },
     });
   });
@@ -131,7 +147,7 @@ describe("Listmonk", () => {
     expect(JSON.parse(fetcher.mock.calls[1][1].body).lists).toEqual([7]);
   });
 
-  it("adds an existing subscriber to the lists and asks for opt-in", async () => {
+  it("adds an existing subscriber to the lists, confirmed, with no opt-in e-mail", async () => {
     const fetcher = vi
       .fn()
       .mockResolvedValueOnce(resp(409))
@@ -140,8 +156,8 @@ describe("Listmonk", () => {
       .mockResolvedValueOnce(resp(200));
     expect(await subscribeLead(LEAD, [3], ENV, fetcher)).toEqual({ ok: true, id: 9, existing: true });
     expect(String(fetcher.mock.calls[1][0])).toContain("subscribers.email%3D%27ana%40gmail.com%27");
-    expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({ ids: [9], action: "add", target_list_ids: [3], status: "unconfirmed" });
-    expect(fetcher.mock.calls[3][0]).toBe("http://listmonk:9000/api/subscribers/9/optin");
+    expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({ ids: [9], action: "add", target_list_ids: [3], status: "confirmed" });
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
   it("says why it did not subscribe", async () => {

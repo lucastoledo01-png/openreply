@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db/client";
 import { sendDirectMessage } from "@/lib/meta/client";
-import { advance, isOpen, OPEN_STEPS, promptsFor, type CaptureState, type LeadStep } from "./flow";
+import { advance, FIRST_STEP, isOpen, OPEN_STEPS, promptsFor, type CaptureState, type LeadStep } from "./flow";
 import { subscribeLead } from "./listmonk";
 import { applyFirstName, firstNameOf } from "@/lib/tracking/message";
 
@@ -24,7 +24,7 @@ export type CaptureAutomation = {
 };
 
 /**
- * Open (or reopen) the conversation and ask for the e-mail. Returns
+ * Open (or reopen) the conversation and ask for the name. Returns
  * "already_done" when this person already finished it for this campaign: the
  * caller then delivers the usual message, without asking everything again.
  */
@@ -47,16 +47,16 @@ export async function startLeadCapture(
       automationId: automation.id,
       instagramAccountId: automation.instagramAccountId,
       igUserId,
-      step: "EMAIL",
+      step: FIRST_STEP,
     },
-    update: { step: "EMAIL", invalidAttempts: 0, lastMessageId: null },
+    update: { step: FIRST_STEP, invalidAttempts: 0, lastMessageId: null },
   });
 
   await sendDirectMessage(
     accessToken,
     automation.instagramAccount.instagramId,
     igUserId,
-    applyFirstName(promptsFor(automation).email, firstName)
+    applyFirstName(promptsFor(automation).name, firstName)
   );
   return "started";
 }
