@@ -6,6 +6,7 @@ const {
   mockSendPrivateReplyWithLinkButton,
   mockSendPrivateReplyWithButton,
   mockGetUserFollowStatus,
+  mockGetUserProfileName,
   mockSendDirectMessageWithButton,
   mockSendDirectMessage,
   mockSendDirectMessageWithLinkButton,
@@ -45,6 +46,7 @@ const {
   mockSendPrivateReplyWithLinkButton: vi.fn(),
   mockSendPrivateReplyWithButton: vi.fn(),
   mockGetUserFollowStatus: vi.fn(),
+  mockGetUserProfileName: vi.fn(),
   mockSendDirectMessageWithButton: vi.fn(),
   mockSendDirectMessage: vi.fn(),
   mockSendDirectMessageWithLinkButton: vi.fn(),
@@ -65,6 +67,7 @@ vi.mock("@/lib/meta/client", () => ({
   sendPrivateReplyWithLinkButton: mockSendPrivateReplyWithLinkButton,
   sendPrivateReplyWithButton: mockSendPrivateReplyWithButton,
   getUserFollowStatus: mockGetUserFollowStatus,
+  getUserProfileName: mockGetUserProfileName,
   sendDirectMessageWithButton: mockSendDirectMessageWithButton,
   sendDirectMessage: mockSendDirectMessage,
   sendDirectMessageWithLinkButton: mockSendDirectMessageWithLinkButton,
@@ -216,6 +219,7 @@ function createMockPostbackJob(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockGetUserProfileName.mockResolvedValue(null);
 
   mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
   mockPrisma.automation.findFirst.mockResolvedValue(null);
@@ -1183,6 +1187,56 @@ describe("DM Worker — lead capture in the DM", () => {
     );
     expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
     expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+  });
+
+  it("the e-mail prompt greets by the first name from the profile", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...captureAutomation,
+      leadCaptureEmailPrompt: "Boa, {first_name}! Me manda o seu e-mail.",
+    });
+    mockGetUserProfileName.mockResolvedValue("lucas toledo");
+    await getProcessor()(createMockPostbackJob());
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Boa, Lucas! Me manda o seu e-mail."
+    );
+  });
+
+  it("without a profile name the prompt reads cleanly, never with the raw token", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...captureAutomation,
+      leadCaptureEmailPrompt: "Boa, {first_name}! Me manda o seu e-mail.",
+    });
+    await getProcessor()(createMockPostbackJob());
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Boa! Me manda o seu e-mail."
+    );
+  });
+
+  it("the opening DM on the comment uses the first name when Meta gives it", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...captureAutomation,
+        openingDmMessage: "Oi, {first_name}! Toque no botão abaixo.",
+        openingDmButtonLabel: "Quero receber 🇺🇸",
+        trackedLinks: [],
+      },
+    ]);
+    mockGetUserProfileName.mockResolvedValue("Ana Paula");
+    await getProcessor()(createMockJob());
+    expect(mockSendPrivateReplyWithButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Oi, Ana! Toque no botão abaixo.",
+      "Quero receber 🇺🇸",
+      "reveal:auto_789"
+    );
   });
 
   it("a person who already finished gets the campaign message again, not the questions", async () => {

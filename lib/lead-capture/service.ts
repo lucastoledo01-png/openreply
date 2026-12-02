@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db/client";
 import { sendDirectMessage } from "@/lib/meta/client";
 import { advance, isOpen, OPEN_STEPS, promptsFor, type CaptureState, type LeadStep } from "./flow";
 import { subscribeLead } from "./listmonk";
+import { applyFirstName, firstNameOf } from "@/lib/tracking/message";
 
 /**
  * Lead capture inside the DM: the part that touches the database, Instagram
@@ -30,7 +31,8 @@ export type CaptureAutomation = {
 export async function startLeadCapture(
   accessToken: string,
   automation: CaptureAutomation,
-  igUserId: string
+  igUserId: string,
+  firstName: string | null = null
 ): Promise<"started" | "already_done"> {
   const existing = await prisma.leadCapture.findUnique({
     where: { automationId_igUserId: { automationId: automation.id, igUserId } },
@@ -54,7 +56,7 @@ export async function startLeadCapture(
     accessToken,
     automation.instagramAccount.instagramId,
     igUserId,
-    promptsFor(automation).email
+    applyFirstName(promptsFor(automation).email, firstName)
   );
   return "started";
 }
@@ -105,8 +107,9 @@ export async function continueLeadCapture(
 
   // Reply first, then store: if the send fails the job is retried and the
   // answer is handled again from the same step, instead of being swallowed.
+  // The name typed in this conversation fills {first_name} from the next prompt on.
   if (outcome.reply) {
-    await sendDirectMessage(accessToken, automation.instagramAccount.instagramId, capture.igUserId, outcome.reply);
+    await sendDirectMessage(accessToken, automation.instagramAccount.instagramId, capture.igUserId, applyFirstName(outcome.reply, firstNameOf(outcome.update.name ?? state.name)));
   }
   await prisma.leadCapture.update({
     where: { id: capture.id },

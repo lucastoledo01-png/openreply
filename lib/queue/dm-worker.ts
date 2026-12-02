@@ -17,6 +17,7 @@ import {
   RateLimitError,
   TokenExpiredError,
   getUserFollowStatus,
+  getUserProfileName,
   sendCommentReply,
   sendDirectMessage,
   sendDirectMessageWithButton,
@@ -36,9 +37,15 @@ import {
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
 import {
   buildTrackedUrl,
+  firstNameOf,
   renderMessageWithTracking,
   renderMessageWithoutLink,
 } from "@/lib/tracking/message";
+
+/** {first_name} for this person, from the Instagram profile; null when Meta does not say. */
+async function firstNameFor(accessToken: string, userId: string): Promise<string | null> {
+  return firstNameOf(await getUserProfileName(accessToken, userId));
+}
 
 const BACKOFF_DELAYS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000];
 
@@ -101,10 +108,11 @@ function buildInlineLinkFallback(
   message: string,
   commenterName: string | null | undefined,
   trackedLinks: WorkerTrackedLink[],
-  bodyText: string
+  bodyText: string,
+  firstName: string | null = null
 ): string {
   const base =
-    renderMessageWithTracking({ message, commenterName, trackedLinks }) ||
+    renderMessageWithTracking({ message, commenterName, trackedLinks, firstName }) ||
     bodyText;
   const extraUrls = trackedLinks.slice(1).map((link) => buildTrackedUrl(link.slug));
   return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
@@ -127,7 +135,8 @@ async function sendRevealDirectMessage(
   automation: RevealAutomation,
   userId: string,
   commenterName: string | null,
-  context: string
+  context: string,
+  firstName: string | null = null
 ): Promise<void> {
   if (automation.trackedLinks.length === 0) {
     await sendDirectMessage(
@@ -138,6 +147,7 @@ async function sendRevealDirectMessage(
         message: automation.dmMessage,
         commenterName,
         trackedLinks: automation.trackedLinks,
+        firstName,
       })
     );
     return;
@@ -148,6 +158,7 @@ async function sendRevealDirectMessage(
     renderMessageWithoutLink({
       message: automation.dmMessage,
       commenterName,
+      firstName,
     }) || "Here's your link:";
   const buttons = buildLinkButtons(
     automation.trackedLinks,
@@ -180,7 +191,8 @@ async function sendRevealDirectMessage(
           automation.dmMessage,
           commenterName,
           automation.trackedLinks,
-          bodyText
+          bodyText,
+          firstName
         )
       );
     } catch {
@@ -551,10 +563,13 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
 
     try {
       if (useOpeningDm) {
+        // Usually null on a first comment (Meta answers the profile only inside
+        // a conversation); the message then reads without the name.
         const openingText = renderMessageWithTracking({
           message: automation.openingDmMessage as string,
           commenterName,
           trackedLinks: [],
+          firstName: await firstNameFor(accessToken, commenterId),
         });
         await sendPrivateReplyWithButton(
           accessToken,
@@ -746,6 +761,9 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     return;
   }
 
+  // The tap opened the conversation, so Meta now answers the profile name.
+  const firstName = await firstNameFor(accessToken, userId);
+
   // Follow-gate: before revealing the link, verify the user follows. On a
   // `followcheck:` tap a non-follower gets the prompt again (no quota spent);
   // on a read fallback a non-follower is silently skipped — the gate must not
@@ -786,7 +804,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   // fallback never starts it: without a tap the messaging window is closed.
   if (automation.leadCaptureEnabled) {
     if (fallback) return;
-    const started = await startLeadCapture(accessToken, automation, userId);
+    const started = await startLeadCapture(accessToken, automation, userId, firstName);
     if (started === "started") return;
     // Already captured for this campaign: deliver the message as usual.
   }
@@ -819,7 +837,8 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       automation,
       userId,
       commenterName,
-      "postback"
+      "postback",
+      firstName
     );
     // Optional appreciation follow-up: once the link has been delivered, send a
     // short thank-you. It is scheduled as its own delayed job so it can go out
@@ -1000,7 +1019,7 @@ async function handleLeadCaptureAnswer(job: Job<ProcessMessageJob>): Promise<boo
     commentId: dedupeId,
   };
   try {
-    await sendRevealDirectMessage(accessToken, automation, senderId, leadName, "lead capture");
+    await sendRevealDirectMessage(accessToken, automation, senderId, leadName, "lead capture", firstNameOf(leadName));
     if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
       await getDMQueue().add(
         FOLLOWUP_JOB_NAME,
@@ -1202,7 +1221,12 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
         );
       } else if (
         automation.leadCaptureEnabled &&
-        (await startLeadCapture(accessToken, automation, senderId)) === "started"
+        (await startLeadCapture(
+          accessToken,
+          automation,
+          senderId,
+          await firstNameFor(accessToken, senderId)
+        )) === "started"
       ) {
         // The DM opened the lead-capture conversation; the campaign message
         // goes out when it completes (handleLeadCaptureAnswer).
@@ -1212,7 +1236,8 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           automation,
           senderId,
           commenterName,
-          "message trigger"
+          "message trigger",
+          await firstNameFor(accessToken, senderId)
         );
 
         // The link has been delivered, so the appreciation follow-up applies

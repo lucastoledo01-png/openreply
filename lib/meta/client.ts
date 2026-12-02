@@ -284,6 +284,33 @@ export async function getUserFollowStatus(
 }
 
 /**
+ * The display name on a user's Instagram profile ("Lucas Toledo"), via the
+ * same Messaging profile API as the follow check. Meta only answers for users
+ * with an open conversation, so before the first tap this is usually `null`:
+ * callers must word their messages to read well without it.
+ */
+export async function getUserProfileName(
+  accessToken: string,
+  userId: string
+): Promise<string | null> {
+  const url = new URL(`${instagramGraphBase()}/${userId}`);
+  url.searchParams.set("fields", "name");
+
+  try {
+    const response = await fetch(url.toString(), {
+      method: "GET",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return typeof data?.name === "string" && data.name.trim() ? data.name.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A tappable web_url button in a DM button template. Instagram's button
  * template supports up to 3 buttons; titles are capped at 20 chars by Meta.
  */
