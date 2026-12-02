@@ -7,6 +7,9 @@ import {
   parseEmail,
   parseName,
   parsePhone,
+  readCountry,
+  readPhone,
+  COUNTRY_QUESTION,
   RETRY_MESSAGES,
   type CaptureState,
 } from "../lib/lead-capture/flow";
@@ -52,8 +55,32 @@ describe("parsePhone", () => {
     expect(parsePhone("+1 (305) 555-0123")).toBe("+13055550123");
     expect(parsePhone("55 21 99876 5432")).toBe("+5521998765432");
   });
-  it("does not guess a country for an ambiguous 10-digit number", () => {
-    expect(parsePhone("305 555 0123")).toBe("3055550123");
+  it("puts the country on US numbers typed without +1", () => {
+    expect(parsePhone("305 555 0123")).toBe("+13055550123");
+    expect(parsePhone("(646) 555-1234")).toBe("+16465551234");
+    expect(parsePhone("1 305 555 0123")).toBe("+13055550123");
+    expect(parsePhone("1-917-555-1234")).toBe("+19175551234");
+  });
+
+  it("tells a Brazilian mobile from a US number with the 1", () => {
+    expect(parsePhone("11 98765-4321")).toBe("+5511987654321");
+    expect(parsePhone("19 99876-5432")).toBe("+5519998765432");
+  });
+
+  it("puts +55 on a Brazilian landline that cannot be American", () => {
+    // Area 11 cannot start a US number.
+    expect(parsePhone("11 3456-7890")).toBe("+551134567890");
+  });
+
+  it("asks the country when a number fits both Brazil and the US", () => {
+    // Rio landline 21 2555-1234 and New York-ish 212-555-1234 share the digits.
+    expect(readPhone("21 2555 1234")).toEqual({ kind: "ambiguous", digits: "2125551234" });
+    expect(parsePhone("21 2555 1234")).toBeUndefined();
+  });
+
+  it("needs the + for any other country", () => {
+    expect(parsePhone("+44 20 7946 0958")).toBe("+442079460958");
+    expect(parsePhone("44 20 7946 0958")).toBeUndefined();
   });
   it("accepts skip, refuses garbage", () => {
     expect(parsePhone("pular")).toBeNull();
@@ -78,6 +105,26 @@ describe("advance", () => {
     expect(parseName("ana maria da silva")).toBe("Ana Maria da Silva");
     expect(parseName("JOÃO")).toBe("João");
     expect(parseName("McKenzie")).toBe("McKenzie");
+  });
+
+  it("an ambiguous number asks Brasil or EUA, and the answer sets the country", () => {
+    const a = advance(state({ step: "PHONE", email: "ana@gmail.com", name: "Ana" }), "21 2555-1234", DEFAULT_PROMPTS);
+    expect(a).toEqual({ update: { phone: "2125551234", step: "PHONE_COUNTRY", invalidAttempts: 0 }, reply: COUNTRY_QUESTION, completed: false });
+    const us = advance(state({ step: "PHONE_COUNTRY", phone: "2125551234" }), "EUA", DEFAULT_PROMPTS);
+    expect(us).toEqual({ update: { phone: "+12125551234", step: "DONE", invalidAttempts: 0 }, reply: null, completed: true });
+    const br = advance(state({ step: "PHONE_COUNTRY", phone: "2125551234" }), "do Brasil 🇧🇷", DEFAULT_PROMPTS);
+    expect(br.update.phone).toBe("+552125551234");
+    const again = advance(state({ step: "PHONE_COUNTRY", phone: "2125551234" }), "sei la", DEFAULT_PROMPTS);
+    expect(again.reply).toBe(RETRY_MESSAGES.PHONE_COUNTRY);
+  });
+
+  it("reads the country answer in several forms", () => {
+    expect(readCountry("Brasil")).toBe("BR");
+    expect(readCountry("é do brasil")).toBe("BR");
+    expect(readCountry("🇺🇸")).toBe("US");
+    expect(readCountry("Estados Unidos")).toBe("US");
+    expect(readCountry("usa")).toBe("US");
+    expect(readCountry("talvez")).toBeNull();
   });
 
   it("the phone prompt never offers a skip", () => {
