@@ -60,6 +60,11 @@ const createAutomationSchema = z
     secondaryButtonLabel: z.string().max(20).optional().nullable(),
     isActive: z.boolean().optional().default(true),
     wholeWordMatch: z.boolean().optional().default(true),
+    leadCaptureEnabled: z.boolean().optional().default(false),
+    leadCaptureEmailPrompt: z.string().max(1000).optional().nullable(),
+    leadCaptureNamePrompt: z.string().max(1000).optional().nullable(),
+    leadCapturePhonePrompt: z.string().max(1000).optional().nullable(),
+    leadCaptureListIds: z.array(z.number().int().positive()).max(10).optional().default([]),
   })
   // A campaign must target a specific post, any post, or the next reel.
   .refine(
@@ -78,7 +83,13 @@ const createAutomationSchema = z
       (Boolean(d.openingDmMessage?.trim()) &&
         Boolean(d.openingDmButtonLabel?.trim())),
     { message: "Opening DM needs a message and a button label", path: ["openingDmMessage"] }
-  );
+  )
+  // Instagram only lets the conversation go on after the person taps or
+  // writes: lead capture needs the opening DM button or the DM keyword trigger.
+  .refine((d) => !d.leadCaptureEnabled || d.openingDmEnabled || d.dmTriggerEnabled, {
+    message: "Lead capture needs the opening DM (button) or the DM keyword trigger",
+    path: ["leadCaptureEnabled"],
+  });
 
 const updateAutomationSchema = z.object({
   name: z.string().min(1).max(100).optional(),
@@ -107,6 +118,11 @@ const updateAutomationSchema = z.object({
   isActive: z.boolean().optional(),
   wholeWordMatch: z.boolean().optional(),
   reportShareEnabled: z.boolean().optional(),
+  leadCaptureEnabled: z.boolean().optional(),
+  leadCaptureEmailPrompt: z.string().max(1000).optional().nullable(),
+  leadCaptureNamePrompt: z.string().max(1000).optional().nullable(),
+  leadCapturePhonePrompt: z.string().max(1000).optional().nullable(),
+  leadCaptureListIds: z.array(z.number().int().positive()).max(10).optional(),
   // Empty string clears the tracked link; a URL updates/creates it; undefined
   // leaves it unchanged.
   trackedDestinationUrl: z
@@ -427,6 +443,19 @@ export async function POST(request: NextRequest) {
         : null,
       isActive: parsed.data.isActive,
       wholeWordMatch: parsed.data.wholeWordMatch,
+      leadCaptureEnabled: parsed.data.leadCaptureEnabled,
+      leadCaptureEmailPrompt: parsed.data.leadCaptureEnabled
+        ? parsed.data.leadCaptureEmailPrompt?.trim() || null
+        : null,
+      leadCaptureNamePrompt: parsed.data.leadCaptureEnabled
+        ? parsed.data.leadCaptureNamePrompt?.trim() || null
+        : null,
+      leadCapturePhonePrompt: parsed.data.leadCaptureEnabled
+        ? parsed.data.leadCapturePhonePrompt?.trim() || null
+        : null,
+      leadCaptureListIds: parsed.data.leadCaptureEnabled
+        ? parsed.data.leadCaptureListIds
+        : [],
       workspaceId,
       instagramAccountId: instagramAccount.id,
       reportShareSlug: generateReportShareSlug(),
@@ -517,6 +546,12 @@ export async function PATCH(request: NextRequest) {
   if (automationData.followUpEnabled === false) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
+  }
+  if (automationData.leadCaptureEnabled === false) {
+    automationData.leadCaptureEmailPrompt = null;
+    automationData.leadCaptureNamePrompt = null;
+    automationData.leadCapturePhonePrompt = null;
+    automationData.leadCaptureListIds = [];
   }
   // Any-post / next-reel campaigns carry no specific post.
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {

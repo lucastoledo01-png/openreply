@@ -26,6 +26,7 @@ import {
   sendPrivateReplyWithLinkButton,
 } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
+import { continueLeadCapture, findOpenCapture, startLeadCapture } from "@/lib/lead-capture/service";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
 import {
@@ -780,6 +781,16 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     }
   }
 
+  // Lead capture: the tap opens the conversation that asks e-mail, name and
+  // phone, and the campaign message goes out only at the end. The read
+  // fallback never starts it: without a tap the messaging window is closed.
+  if (automation.leadCaptureEnabled) {
+    if (fallback) return;
+    const started = await startLeadCapture(accessToken, automation, userId);
+    if (started === "started") return;
+    // Already captured for this campaign: deliver the message as usual.
+  }
+
   const usage = await reserveWorkspaceDMSend(automation.workspaceId);
   if (!usage.allowed) {
     await prisma.dmLog.upsert({
@@ -943,8 +954,89 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  * comments) and delivers the reveal directly, honouring the follow gate.
  * Dedup is per inbound message id, so each message triggers at most one reply.
  */
+/**
+ * An inbound DM that answers an open lead-capture conversation. Returns true
+ * when it was handled, so the keyword triggers do not also fire on the answer.
+ */
+async function handleLeadCaptureAnswer(job: Job<ProcessMessageJob>): Promise<boolean> {
+  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+  const capture = await findOpenCapture(instagramAccountId, senderId);
+  if (!capture) return false;
+
+  const automation = await prisma.automation.findFirst({
+    where: { id: capture.automationId },
+    include: {
+      instagramAccount: true,
+      trackedLinks: {
+        select: { slug: true, label: true, destinationUrl: true },
+        orderBy: { createdAt: "asc" },
+      },
+    },
+  });
+  if (!automation?.instagramAccount.accessToken) return false;
+
+  let accessToken: string;
+  try {
+    accessToken = decryptToken(automation.instagramAccount.accessToken);
+  } catch {
+    return false;
+  }
+
+  const result = await continueLeadCapture(accessToken, capture, automation, messageId, messageText);
+  if (result.status !== "completed") return true;
+
+  // The closing reply is the campaign message, with its link buttons.
+  const leadName = (
+    await prisma.leadCapture.findUnique({ where: { id: capture.id }, select: { name: true } })
+  )?.name ?? null;
+  const dedupeId = `lead:${senderId}`;
+  const logBase = {
+    workspaceId: automation.workspaceId,
+    automationId: automation.id,
+    instagramAccountId: automation.instagramAccountId,
+    commenterId: senderId,
+    commenterName: leadName,
+    commentText: "(lead capture)",
+    commentId: dedupeId,
+  };
+  try {
+    await sendRevealDirectMessage(accessToken, automation, senderId, leadName, "lead capture");
+    if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
+      await getDMQueue().add(
+        FOLLOWUP_JOB_NAME,
+        {
+          instagramAccountId: automation.instagramAccount.instagramId,
+          userId: senderId,
+          automationId: automation.id,
+          commenterName: leadName,
+        },
+        {
+          delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
+          jobId: `followup_${automation.id}_${senderId}`,
+        }
+      );
+    }
+    await prisma.dmLog.upsert({
+      where: { automationId_commentId: { automationId: automation.id, commentId: dedupeId } },
+      create: { ...logBase, status: "SENT", dmSentAt: new Date() },
+      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+    });
+  } catch (error) {
+    await prisma.dmLog.upsert({
+      where: { automationId_commentId: { automationId: automation.id, commentId: dedupeId } },
+      create: { ...logBase, status: "FAILED", errorMessage: formatError(error) },
+      update: { status: "FAILED", errorMessage: formatError(error) },
+    });
+    // The lead is already stored and subscribed: a retry would re-run the
+    // conversation step, so the closing message failure is logged, not thrown.
+  }
+  return true;
+}
+
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
+
+  if (await handleLeadCaptureAnswer(job)) return;
 
   const automations = await prisma.automation.findMany({
     where: {
@@ -1108,6 +1200,12 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           automation.followPromptButtonLabel || "I'm following ✅",
           `followcheck:${automation.id}`
         );
+      } else if (
+        automation.leadCaptureEnabled &&
+        (await startLeadCapture(accessToken, automation, senderId)) === "started"
+      ) {
+        // The DM opened the lead-capture conversation; the campaign message
+        // goes out when it completes (handleLeadCaptureAnswer).
       } else {
         await sendRevealDirectMessage(
           accessToken,

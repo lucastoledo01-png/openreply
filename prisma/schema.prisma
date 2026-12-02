@@ -202,6 +202,14 @@ model Automation {
   wholeWordMatch Boolean @default(true)
   reportShareSlug    String? @unique
   reportShareEnabled Boolean @default(true)
+  // Lead capture inside the DM: after the opening-DM button tap (or a DM
+  // keyword), the conversation asks for e-mail, name and phone, one message
+  // at a time, then subscribes the lead to Listmonk and sends `dmMessage`.
+  leadCaptureEnabled     Boolean @default(false)
+  leadCaptureEmailPrompt String?
+  leadCaptureNamePrompt  String?
+  leadCapturePhonePrompt String?
+  leadCaptureListIds     Int[]   @default([])
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -211,6 +219,7 @@ model Automation {
   dmLogs           DmLog[]
   trackedLinks     TrackedLink[]
   linkClicks       LinkClick[]
+  leadCaptures     LeadCapture[]
 
   @@index([workspaceId])
   @@index([instagramAccountId])
@@ -343,6 +352,37 @@ model OperationalEvent {
   @@index([source])
   @@index([level])
   @@index([createdAt])
+}
+
+/// One lead-capture conversation per campaign and Instagram user. `step` is
+/// where the conversation stands: EMAIL, NAME and PHONE wait for the user's
+/// answer; DONE and ABANDONED are final. A new tap restarts an ABANDONED or
+/// stale one; a DONE one is not asked again.
+model LeadCapture {
+  id                 String    @id @default(cuid())
+  workspaceId        String
+  automationId       String
+  instagramAccountId String
+  igUserId           String
+  step               String    @default("EMAIL")
+  invalidAttempts    Int       @default(0)
+  // The last inbound message already handled: a retried job must not answer twice.
+  lastMessageId      String?
+  email              String?
+  name               String?
+  phone              String?
+  listmonkStatus     String?
+  listmonkError      String?
+  listmonkId         Int?
+  completedAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  automation Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+
+  @@unique([automationId, igUserId])
+  @@index([instagramAccountId, igUserId])
+  @@index([workspaceId])
 }
 
 enum WorkspaceRole {

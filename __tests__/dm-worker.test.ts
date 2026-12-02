@@ -34,6 +34,12 @@ const {
     operationalEvent: {
       create: vi.fn(),
     },
+    leadCapture: {
+      findFirst: vi.fn(),
+      findUnique: vi.fn(),
+      upsert: vi.fn(),
+      update: vi.fn(),
+    },
   },
   mockSendPrivateReply: vi.fn(),
   mockSendPrivateReplyWithLinkButton: vi.fn(),
@@ -229,6 +235,10 @@ beforeEach(() => {
     workspaceId: "workspace_123",
   });
   mockPrisma.operationalEvent.create.mockResolvedValue({});
+  mockPrisma.leadCapture.findFirst.mockResolvedValue(null);
+  mockPrisma.leadCapture.findUnique.mockResolvedValue(null);
+  mockPrisma.leadCapture.upsert.mockResolvedValue({});
+  mockPrisma.leadCapture.update.mockResolvedValue({});
   mockDecryptToken.mockReturnValue("decrypted_token");
   mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
   mockReserveWorkspaceDMSend.mockResolvedValue({
@@ -1114,5 +1124,149 @@ describe("DM Worker — DM keyword trigger", () => {
         create: expect.objectContaining({ status: "FAILED" }),
       })
     );
+  });
+});
+
+describe("DM Worker — lead capture in the DM", () => {
+  const captureAutomation = {
+    ...mockAutomation,
+    name: "NEWS",
+    openingDmEnabled: true,
+    requireFollow: false,
+    followUpEnabled: false,
+    leadCaptureEnabled: true,
+    leadCaptureEmailPrompt: null,
+    leadCaptureNamePrompt: null,
+    leadCapturePhonePrompt: null,
+    leadCaptureListIds: [3],
+  };
+
+  function messageJob(text: string, messageId = "mid_1") {
+    return {
+      name: "process-message",
+      data: { instagramAccountId: "ig_456", messageId, messageText: text, senderId: "commenter_999" },
+      id: "message_job_lead",
+      attemptsMade: 0,
+    };
+  }
+
+  const openCapture = (s: Record<string, unknown>) => ({
+    id: "lc_1",
+    workspaceId: "workspace_123",
+    automationId: "auto_789",
+    igUserId: "commenter_999",
+    step: "EMAIL",
+    invalidAttempts: 0,
+    email: null,
+    name: null,
+    phone: null,
+    lastMessageId: null,
+    updatedAt: new Date(),
+    ...s,
+  });
+
+  it("the button tap asks for the e-mail instead of sending the link", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(captureAutomation);
+    const processor = getProcessor();
+    await processor(createMockPostbackJob());
+
+    expect(mockPrisma.leadCapture.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ automationId: "auto_789", igUserId: "commenter_999", step: "EMAIL" }),
+      })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      expect.stringContaining("e-mail")
+    );
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+  });
+
+  it("a person who already finished gets the campaign message again, not the questions", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(captureAutomation);
+    mockPrisma.leadCapture.findUnique.mockResolvedValue({ step: "DONE" });
+    const processor = getProcessor();
+    await processor(createMockPostbackJob());
+
+    expect(mockPrisma.leadCapture.upsert).not.toHaveBeenCalled();
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+  });
+
+  it("the read fallback never starts the conversation", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(captureAutomation);
+    const processor = getProcessor();
+    await processor(
+      createMockPostbackJob({ instagramAccountId: "ig_456", userId: "commenter_999", payload: "reveal:auto_789", fallback: true })
+    );
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockPrisma.leadCapture.upsert).not.toHaveBeenCalled();
+  });
+
+  it("an answer moves the conversation and the keyword triggers do not fire", async () => {
+    mockPrisma.leadCapture.findFirst.mockResolvedValue(openCapture({}));
+    mockPrisma.automation.findFirst.mockResolvedValue(captureAutomation);
+    mockPrisma.automation.findMany.mockResolvedValue([{ ...captureAutomation, dmTriggerEnabled: true }]);
+    const processor = getProcessor();
+    await processor(messageJob("ana@gmail.com"));
+
+    expect(mockPrisma.leadCapture.update).toHaveBeenCalledWith({
+      where: { id: "lc_1" },
+      data: { email: "ana@gmail.com", step: "NAME", invalidAttempts: 0, lastMessageId: "mid_1" },
+    });
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDirectMessage).toHaveBeenCalledWith("decrypted_token", "ig_456", "commenter_999", expect.stringContaining("nome"));
+    expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
+  });
+
+  it("a retried message is not answered twice", async () => {
+    mockPrisma.leadCapture.findFirst.mockResolvedValue(openCapture({ lastMessageId: "mid_1" }));
+    mockPrisma.automation.findFirst.mockResolvedValue(captureAutomation);
+    const processor = getProcessor();
+    await processor(messageJob("ana@gmail.com", "mid_1"));
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockPrisma.leadCapture.update).not.toHaveBeenCalled();
+  });
+
+  it("the last answer completes the lead and sends the campaign message", async () => {
+    mockPrisma.leadCapture.findFirst.mockResolvedValue(openCapture({ step: "PHONE", email: "ana@gmail.com", name: "Ana" }));
+    mockPrisma.leadCapture.findUnique.mockResolvedValue({ name: "Ana" });
+    mockPrisma.automation.findFirst.mockResolvedValue(captureAutomation);
+    const processor = getProcessor();
+    await processor(messageJob("11 98765-4321"));
+
+    expect(mockPrisma.leadCapture.update).toHaveBeenCalledWith({
+      where: { id: "lc_1" },
+      data: expect.objectContaining({ phone: "+5511987654321", step: "DONE", lastMessageId: "mid_1", completedAt: expect.any(Date) }),
+    });
+    // Listmonk is not configured in tests: the lead is kept, marked skipped, with a warning.
+    expect(mockPrisma.leadCapture.update).toHaveBeenCalledWith({
+      where: { id: "lc_1" },
+      data: { listmonkStatus: "skipped", listmonkError: "listmonk_not_configured", listmonkId: null },
+    });
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Hey Ana! Here is the link: https://example.com"
+    );
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: expect.objectContaining({ commentId: "lead:commenter_999", status: "SENT" }) })
+    );
+  });
+
+  it("the DM keyword opens the conversation too", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([{ ...captureAutomation, dmTriggerEnabled: true }]);
+    const processor = getProcessor();
+    await processor(messageJob("NEWS"));
+    expect(mockPrisma.leadCapture.upsert).toHaveBeenCalled();
+    expect(mockSendDirectMessage).toHaveBeenCalledWith("decrypted_token", "ig_456", "commenter_999", expect.stringContaining("e-mail"));
   });
 });
