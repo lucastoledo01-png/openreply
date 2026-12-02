@@ -1012,7 +1012,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           <div className="mt-3 rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-foreground">
-                capture e-mail, name and phone in the DM
+                capture name, e-mail and phone in the DM
               </span>
               <Toggle
                 on={leadCaptureEnabled}
@@ -1022,15 +1022,16 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             {leadCaptureEnabled && (
               <div className="mt-3 space-y-2">
                 <p className="text-xs text-muted">
-                  After the button tap (or the DM keyword), the DM asks for e-mail,
-                  name and phone, one at a time, subscribes the lead to Listmonk and
-                  then sends the message above. Needs the opening DM or the DM
-                  keyword trigger on.
+                  After the button tap (or the DM keyword), the DM asks for the
+                  name, the e-mail and the phone, one at a time, subscribes the lead
+                  to Listmonk as confirmed (no opt-in e-mail) and then sends the
+                  message above. {"{first_name}"} uses the name they typed. Needs
+                  the opening DM or the DM keyword trigger on.
                 </p>
                 {(
                   [
-                    ["E-mail question", leadEmailPrompt, setLeadEmailPrompt, DEFAULT_LEAD_PROMPTS.email],
                     ["Name question", leadNamePrompt, setLeadNamePrompt, DEFAULT_LEAD_PROMPTS.name],
+                    ["E-mail question", leadEmailPrompt, setLeadEmailPrompt, DEFAULT_LEAD_PROMPTS.email],
                     ["Phone question", leadPhonePrompt, setLeadPhonePrompt, DEFAULT_LEAD_PROMPTS.phone],
                   ] as const
                 ).map(([label, value, setValue, placeholder]) => (

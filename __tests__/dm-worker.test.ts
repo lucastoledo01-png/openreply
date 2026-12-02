@@ -1159,7 +1159,7 @@ describe("DM Worker — lead capture in the DM", () => {
     workspaceId: "workspace_123",
     automationId: "auto_789",
     igUserId: "commenter_999",
-    step: "EMAIL",
+    step: "NAME",
     invalidAttempts: 0,
     email: null,
     name: null,
@@ -1169,30 +1169,30 @@ describe("DM Worker — lead capture in the DM", () => {
     ...s,
   });
 
-  it("the button tap asks for the e-mail instead of sending the link", async () => {
+  it("the button tap asks for the name instead of sending the link", async () => {
     mockPrisma.automation.findFirst.mockResolvedValue(captureAutomation);
     const processor = getProcessor();
     await processor(createMockPostbackJob());
 
     expect(mockPrisma.leadCapture.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ automationId: "auto_789", igUserId: "commenter_999", step: "EMAIL" }),
+        create: expect.objectContaining({ automationId: "auto_789", igUserId: "commenter_999", step: "NAME" }),
       })
     );
     expect(mockSendDirectMessage).toHaveBeenCalledWith(
       "decrypted_token",
       "ig_456",
       "commenter_999",
-      expect.stringContaining("e-mail")
+      expect.stringContaining("chamado")
     );
     expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
     expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
   });
 
-  it("the e-mail prompt greets by the first name from the profile", async () => {
+  it("the first prompt greets by the first name from the profile", async () => {
     mockPrisma.automation.findFirst.mockResolvedValue({
       ...captureAutomation,
-      leadCaptureEmailPrompt: "Boa, {first_name}! Me manda o seu e-mail.",
+      leadCaptureNamePrompt: "Boa, {first_name}! Como você prefere ser chamado?",
     });
     mockGetUserProfileName.mockResolvedValue("lucas toledo");
     await getProcessor()(createMockPostbackJob());
@@ -1200,21 +1200,21 @@ describe("DM Worker — lead capture in the DM", () => {
       "decrypted_token",
       "ig_456",
       "commenter_999",
-      "Boa, Lucas! Me manda o seu e-mail."
+      "Boa, Lucas! Como você prefere ser chamado?"
     );
   });
 
   it("without a profile name the prompt reads cleanly, never with the raw token", async () => {
     mockPrisma.automation.findFirst.mockResolvedValue({
       ...captureAutomation,
-      leadCaptureEmailPrompt: "Boa, {first_name}! Me manda o seu e-mail.",
+      leadCaptureNamePrompt: "Boa, {first_name}! Como você prefere ser chamado?",
     });
     await getProcessor()(createMockPostbackJob());
     expect(mockSendDirectMessage).toHaveBeenCalledWith(
       "decrypted_token",
       "ig_456",
       "commenter_999",
-      "Boa! Me manda o seu e-mail."
+      "Boa! Como você prefere ser chamado?"
     );
   });
 
@@ -1269,14 +1269,20 @@ describe("DM Worker — lead capture in the DM", () => {
     mockPrisma.automation.findFirst.mockResolvedValue(captureAutomation);
     mockPrisma.automation.findMany.mockResolvedValue([{ ...captureAutomation, dmTriggerEnabled: true }]);
     const processor = getProcessor();
-    await processor(messageJob("ana@gmail.com"));
+    await processor(messageJob("ana"));
 
     expect(mockPrisma.leadCapture.update).toHaveBeenCalledWith({
       where: { id: "lc_1" },
-      data: { email: "ana@gmail.com", step: "NAME", invalidAttempts: 0, lastMessageId: "mid_1" },
+      data: { name: "Ana", step: "EMAIL", invalidAttempts: 0, lastMessageId: "mid_1" },
     });
     expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
-    expect(mockSendDirectMessage).toHaveBeenCalledWith("decrypted_token", "ig_456", "commenter_999", expect.stringContaining("nome"));
+    // The e-mail prompt greets by the name just typed.
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Prazer, Ana! Qual e-mail você quer cadastrar para receber a newsletter?"
+    );
     expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
   });
 
@@ -1321,6 +1327,6 @@ describe("DM Worker — lead capture in the DM", () => {
     const processor = getProcessor();
     await processor(messageJob("NEWS"));
     expect(mockPrisma.leadCapture.upsert).toHaveBeenCalled();
-    expect(mockSendDirectMessage).toHaveBeenCalledWith("decrypted_token", "ig_456", "commenter_999", expect.stringContaining("e-mail"));
+    expect(mockSendDirectMessage).toHaveBeenCalledWith("decrypted_token", "ig_456", "commenter_999", expect.stringContaining("chamado"));
   });
 });

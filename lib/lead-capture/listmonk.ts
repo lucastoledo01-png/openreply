@@ -8,9 +8,10 @@
  *   LISTMONK_LIST_IDS   default list ids, comma separated, used when the
  *                       campaign does not set its own
  *
- * The lead enters `unconfirmed` and Listmonk sends the opt-in e-mail for
- * double opt-in lists, the same rule the eua.journal site follows: an address
- * typed in a DM can be mistyped, and confirming protects deliverability.
+ * The lead enters CONFIRMED, without the opt-in e-mail. Owner's decision of
+ * 2026-12-02: the person already asked for the newsletter twice (the comment
+ * and the button) and typed the address in the DM, so a confirmation e-mail
+ * only adds a step where people drop. The site form keeps double opt-in.
  */
 
 export type ListmonkEnv = Record<string, string | undefined>;
@@ -44,7 +45,7 @@ export function subscriberPayload(lead: LeadForListmonk, listIds: number[]) {
     name: lead.name || lead.email.split("@")[0],
     status: "enabled",
     lists: listIds,
-    preconfirm_subscriptions: false,
+    preconfirm_subscriptions: true,
     attribs: {
       ...(lead.phone ? { telefone: lead.phone } : {}),
       origem: "instagram_dm",
@@ -81,8 +82,7 @@ export async function subscribeLead(
     return { ok: false, skipped: false, reason: `listmonk_create_failed_${created.status}` };
   }
 
-  // Already a subscriber: add the lists without touching the rest, then ask
-  // Listmonk to send the opt-in for any double opt-in list not yet confirmed.
+  // Already a subscriber: add the lists, confirmed, without touching the rest.
   const search = new URL(`${config.url}/api/subscribers`);
   // The `query` is an SQL fragment in Listmonk: double the single quotes.
   search.searchParams.set("query", `subscribers.email='${lead.email.replace(/'/g, "''")}'`);
@@ -96,14 +96,9 @@ export async function subscribeLead(
   const added = await fetcher(`${config.url}/api/subscribers/lists`, {
     method: "PUT",
     headers: json,
-    body: JSON.stringify({ ids: [id], action: "add", target_list_ids: listIds, status: "unconfirmed" }),
+    body: JSON.stringify({ ids: [id], action: "add", target_list_ids: listIds, status: "confirmed" }),
   });
   if (!added.ok) return { ok: false, skipped: false, reason: `listmonk_add_lists_failed_${added.status}` };
-
-  await fetcher(`${config.url}/api/subscribers/${id}/optin`, {
-    method: "POST",
-    headers: { Authorization: auth },
-  }).catch(() => undefined);
 
   return { ok: true, id, existing: true };
 }
